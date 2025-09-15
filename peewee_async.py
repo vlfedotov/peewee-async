@@ -14,12 +14,40 @@ Copyright (c) 2014, Alexey Kinëv <rudy@05bit.com>
 
 """
 import asyncio
+import sys
 import uuid
 import contextlib
 import peewee
 import warnings
 import logging
 from playhouse.db_url import register_database
+
+# Python version compatibility
+PY_37 = sys.version_info >= (3, 7)
+PY_310 = sys.version_info >= (3, 10)
+
+# asyncio.current_task compatibility
+if PY_37:
+    def current_task(loop=None):
+        """Get current task compatible with Python 3.7+"""
+        try:
+            return asyncio.current_task(loop)
+        except TypeError:
+            # Python 3.10+ doesn't accept loop parameter
+            return asyncio.current_task()
+else:
+    def current_task(loop=None):
+        """Get current task compatible with Python < 3.7"""
+        return asyncio.Task.current_task(loop=loop)
+
+# asyncio.Future compatibility
+def create_future(loop=None):
+    """Create asyncio.Future compatible with different Python versions."""
+    if PY_310:
+        # Python 3.10+ doesn't accept loop parameter
+        return asyncio.Future()
+    else:
+        return asyncio.Future(loop=loop)
 
 logger = logging.getLogger('peewee.async')
 logger.addHandler(logging.NullHandler())
@@ -895,7 +923,7 @@ class AsyncDatabase:
             yield from self._async_wait
         else:
             self._loop = loop
-            self._async_wait = asyncio.Future(loop=self._loop)
+            self._async_wait = create_future(loop=self._loop)
 
             conn = self._async_conn_cls(
                 database=self.database,
@@ -1431,7 +1459,7 @@ class transaction:
 
     @asyncio.coroutine
     def __aenter__(self):
-        if not asyncio.Task.current_task(loop=self.loop):
+        if not current_task(loop=self.loop):
             raise RuntimeError("The transaction must run within a task")
         yield from self.db.push_transaction_async()
         if self.db.transaction_depth_async() == 1:
@@ -1603,7 +1631,7 @@ class TaskLocals:
         :param create: if argument is `True`, create empty dict
                        for task, default: `False`
         """
-        task = asyncio.Task.current_task(loop=self.loop)
+        task = current_task(loop=self.loop)
         if task:
             task_id = id(task)
             if create and not task_id in self.data:
